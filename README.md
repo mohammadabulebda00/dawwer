@@ -2,6 +2,8 @@
 
 **Find any file by the words inside it.** Type a word you remember from a contract, a bill, a certificate or a report, and Dawwer shows every file that contains it, with the sentence and the page. It works offline, in Arabic and English, and it reads scanned papers and photos too.
 
+**Now your AI agent can use it too.** Dawwer is an [MCP server](#use-it-from-your-ai-agent-mcp): Claude Code, Codex, Cursor or Claude Desktop can search your PDFs, Word, Excel and PowerPoint files, and read scanned pages, without uploading anything.
+
 [![Tests](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml/badge.svg)](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml)
 [![Download](https://img.shields.io/github/v/release/mohammadabulebda00/dawwer?label=Download%20for%20Windows)](https://github.com/mohammadabulebda00/dawwer/releases/latest)
 
@@ -14,6 +16,53 @@
 - **It understands Arabic spelling.** It finds the word however it was typed: with or without hamza, ة or ه, with diacritics or with «ال» in front.
 - **It shows where.** Each result shows the sentence with your words highlighted, and the page, sheet or slide it is on.
 - **It stays on your computer.** No account, no upload, no internet.
+
+## Use it from your AI agent (MCP)
+
+Coding agents read plain text well, but they stall on a scanned contract, a photographed receipt, an Excel sheet or a 300-page PDF. Dawwer gives them four tools:
+
+| Tool | What the agent gets |
+| --- | --- |
+| `search_files` | every local document that contains the words, with the page, sheet or slide and a snippet |
+| `read_file` | the text of a PDF, Word, Excel, PowerPoint, image or scan; one page at a time, or in pieces |
+| `index_folders` | adds a folder to the index in the background (read only, later runs only read changed files) |
+| `index_status` | which folders are indexed and how far indexing has got |
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/). Then:
+
+**Claude Code**
+
+```powershell
+claude mcp add dawwer -- uvx --from git+https://github.com/mohammadabulebda00/dawwer dawwer mcp
+```
+
+**Codex** (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.dawwer]
+command = "uvx"
+args = ["--from", "git+https://github.com/mohammadabulebda00/dawwer", "dawwer", "mcp"]
+```
+
+**Claude Desktop, Cursor, Windsurf and others** (their MCP JSON file)
+
+```json
+{
+  "mcpServers": {
+    "dawwer": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/mohammadabulebda00/dawwer", "dawwer", "mcp"]
+    }
+  }
+}
+```
+
+Then ask things like *"find the lease that mentions the parking space and tell me the notice period"* or *"which of my invoices from March are still unpaid?"*. The first time, the agent asks you which folder to index.
+
+- **What the agent may read:** files in the folders the Dawwer app already indexes, folders you pass with `--folder "D:\Contracts"`, and folders the agent asked to index with `index_folders` (your MCP client asks you first). Anything else is refused.
+- **Nothing is changed:** Dawwer only reads your files. The only thing it writes is its own index, in `%LOCALAPPDATA%\Dawwer`, shared with the app.
+- **Offline:** search, extraction and OCR all run on your computer.
+- **Platforms:** everything works on Windows. On macOS and Linux it reads every format except images and scanned pages, because OCR uses the engine built into Windows.
 
 ## Download and use
 
@@ -59,8 +108,9 @@ The first pass reads documents without OCR, so they are searchable within minute
 ## For developers
 
 ```powershell
-python -m pip install dawwer@git+https://github.com/mohammadabulebda00/dawwer
-dawwer                                   # open the window
+python -m pip install "dawwer[app] @ git+https://github.com/mohammadabulebda00/dawwer"
+dawwer                                   # open the window (needs the [app] extra)
+dawwer mcp --folder "D:\Documents"       # run as an MCP server over stdio
 dawwer index "D:\Documents" --no-ocr     # build or update the index
 dawwer search "عقد الإيجار" --json        # search from scripts
 dawwer search invoice --kind pdf --kind excel --limit 50
@@ -74,6 +124,7 @@ How it works:
 - **Arabic:** text is normalized before indexing and before searching (`dawwer/text.py`), with a character map so snippets highlight the original words.
 - **Extraction:** pypdfium2 for PDF text and page images, the Office Open XML and OpenDocument zip formats read directly, openpyxl for sheets.
 - **OCR:** `Windows.Media.Ocr` through the `winrt` packages. English runs first; the Arabic engine runs when the page isn't clearly English.
+- **MCP:** the official Python SDK (`mcp` 2.x), stdio transport; the tools live in `dawwer/mcp_server.py`.
 - **Window:** PySide6 (Qt), which shapes and highlights mixed Arabic and English text correctly.
 
 Run the tests:

@@ -9,12 +9,12 @@ description = "Search inside your files, offline, in Arabic and English: PDF, Wo
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Mohammad Abu Lebda" }]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "pypdfium2>=4.30",
     "openpyxl>=3.1",
     "Pillow>=10",
-    "PySide6-Essentials>=6.6",
+    "mcp>=2,<3",
     "winrt-runtime>=2.3; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=2.3; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections>=2.3; sys_platform == 'win32'",
@@ -23,18 +23,21 @@ dependencies = [
     "winrt-Windows.Media.Ocr>=2.3; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=2.3; sys_platform == 'win32'",
 ]
-keywords = ["search", "full-text-search", "arabic", "ocr", "pdf", "desktop-search", "offline"]
+keywords = ["search", "full-text-search", "arabic", "ocr", "pdf", "desktop-search", "offline", "mcp", "mcp-server", "ai-agents"]
 classifiers = [
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Natural Language :: Arabic",
-    "Operating System :: Microsoft :: Windows",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Topic :: Text Processing :: Indexing",
     "Topic :: Utilities",
 ]
+
+[project.optional-dependencies]
+app = ["PySide6-Essentials>=6.6"]
 
 [project.urls]
 Homepage = "https://github.com/mohammadabulebda00/dawwer"

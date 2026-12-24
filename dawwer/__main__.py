@@ -3,6 +3,7 @@
     dawwer                               open the window
     dawwer index "D:/Documents" --no-ocr  add folders to the index
     dawwer search "مسك الدفاتر" --json     search the index
+    dawwer mcp                           let AI agents search and read your documents (MCP over stdio)
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("--kind", choices=["pdf", "word", "excel", "slides", "text", "image"], action="append")
     p_search.add_argument("--limit", type=int, default=20)
     p_search.add_argument("--json", action="store_true")
+    p_mcp = sub.add_parser("mcp", help="run as an MCP server for AI agents (stdio)")
+    p_mcp.add_argument("--folder", action="append", default=[],
+                       help="also let agents read and index this folder (repeatable)")
     args = parser.parse_args(argv)
 
     if args.version:
@@ -35,9 +39,17 @@ def main(argv: list[str] | None = None) -> int:
         print(__version__)
         return 0
     if args.command is None:
-        from .app import main as app_main
-
+        try:
+            from .app import main as app_main
+        except ImportError as error:
+            print(f"The window needs PySide6 ({error}). Install it with: pip install \"dawwer[app]\"",
+                  file=sys.stderr)
+            return 2
         return app_main(args.lang, args.db)
+    if args.command == "mcp":
+        from .mcp_server import main as mcp_main
+
+        return mcp_main(args.db, args.folder)
 
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and not stream.isatty() and hasattr(stream, "reconfigure"):
