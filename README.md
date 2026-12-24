@@ -4,6 +4,8 @@
 
 **Now your AI agent can use it too.** Dawwer is an [MCP server](#use-it-from-your-ai-agent-mcp): Claude Code, Codex, Cursor or Claude Desktop can search your PDFs, Word, Excel and PowerPoint files, and read scanned pages, without uploading anything.
 
+![An AI agent uses Dawwer to find a scanned lease by the words "parking space", reads page 2 by OCR, and answers that the notice period is 60 days](docs/dawwer-mcp.gif)
+
 [![Tests](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml/badge.svg)](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml)
 [![Download](https://img.shields.io/github/v/release/mohammadabulebda00/dawwer?label=Download%20for%20Windows)](https://github.com/mohammadabulebda00/dawwer/releases/latest)
 
