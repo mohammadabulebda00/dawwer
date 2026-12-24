@@ -1,0 +1,101 @@
+# Dawwer · دوّر
+
+**Find any file by the words inside it.** Type a word you remember from a contract, a bill, a certificate or a report, and Dawwer shows every file that contains it, with the sentence and the page. It works offline, in Arabic and English, and it reads scanned papers and photos too.
+
+[![Tests](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml/badge.svg)](https://github.com/mohammadabulebda00/dawwer/actions/workflows/tests.yml)
+[![Download](https://img.shields.io/github/v/release/mohammadabulebda00/dawwer?label=Download%20for%20Windows)](https://github.com/mohammadabulebda00/dawwer/releases/latest)
+
+![Dawwer finding the word "March" in a photographed electricity bill and in a slide](docs/screenshot-en.webp)
+
+## Download and use
+
+1. Download **Dawwer.exe** from the [latest release](https://github.com/mohammadabulebda00/dawwer/releases/latest). Nothing to install, no Python needed.
+2. Open it, tick the folders you want to search (Documents, Desktop, Downloads, OneDrive), and press **Start**.
+3. Type a word. Results appear while you type, and keep improving while Dawwer reads the rest of your files.
+
+Windows may show "Windows protected your PC" the first time, because the app is new and not signed. Click **More info**, then **Run anyway**. The release page lists a SHA-256 checksum if you want to check the file.
+
+## What it reads
+
+| Files | Where the result points |
+| --- | --- |
+| PDF, including scanned pages with no text | the page |
+| Word (.docx), OpenDocument text | the file |
+| Excel (.xlsx), OpenDocument sheets, CSV | the sheet |
+| PowerPoint (.pptx), OpenDocument slides | the slide |
+| Text, Markdown, HTML, RTF, subtitles, code files | the file |
+| Photos and screenshots (JPG, PNG, TIFF, BMP, WebP, GIF) | the file |
+
+Scanned pages and images are read with the OCR that is built into Windows 10 and 11, so it needs no download and nothing leaves your computer. Arabic OCR works when the Arabic language is added in Windows settings.
+
+## Made for Arabic
+
+- `احمد` finds `أحمد`, `شهاده` finds `شهادة`, `الي` finds `إلى`: hamza forms, taa marbuta and alif maqsura are treated as the same letter.
+- Diacritics and tatweel are ignored, and Arabic-Indic digits match normal digits (`٢٠٢٦` = `2026`).
+- `دفاتر` finds `الدفاتر`, `بالدفاتر` and `للدفاتر`.
+- Results show the original text with the matched words highlighted, right to left.
+
+## Private by design
+
+- Everything stays on your computer. Dawwer makes no network connections.
+- It only reads files. It never changes, moves or deletes them.
+- The index is one file at `%LOCALAPPDATA%\Dawwer\index.db`. **Folders → Delete index** removes it.
+- OneDrive files that are only in the cloud are skipped, so Dawwer never downloads them.
+
+## Speed
+
+The first pass reads documents without OCR, so they are searchable within minutes: 351 real course files (books, slides, sheets) took 81 seconds on a normal laptop. A second pass then reads images and scanned pages in the background. Later updates only read new and changed files.
+
+---
+
+## For developers
+
+```powershell
+python -m pip install dawwer@git+https://github.com/mohammadabulebda00/dawwer
+dawwer                                   # open the window
+dawwer index "D:\Documents" --no-ocr     # build or update the index
+dawwer search "عقد الإيجار" --json        # search from scripts
+dawwer search invoice --kind pdf --kind excel --limit 50
+```
+
+`search` exits with 0 when something is found and 1 when nothing is. `--db` points to another index file.
+
+How it works:
+
+- **Index:** SQLite FTS5 with bm25 ranking (file name weighted above body text), WAL mode so search keeps working while indexing.
+- **Arabic:** text is normalized before indexing and before searching (`dawwer/text.py`), with a character map so snippets highlight the original words.
+- **Extraction:** pypdfium2 for PDF text and page images, the Office Open XML and OpenDocument zip formats read directly, openpyxl for sheets.
+- **OCR:** `Windows.Media.Ocr` through the `winrt` packages. English runs first; the Arabic engine runs when the page isn't clearly English.
+- **Window:** PySide6 (Qt), which shapes and highlights mixed Arabic and English text correctly.
+
+Run the tests:
+
+```powershell
+python -m unittest discover -s tests -t . -v
+```
+
+Every tagged release is built by [GitHub Actions](.github/workflows/release.yml) from the tagged source, with a SHA-256 checksum.
+
+---
+
+<div dir="rtl">
+
+## بالعربي
+
+**دوّر على أي ملف من الكلام اللي جوّاه.** اكتب كلمة بتتذكرها من عقد أو فاتورة أو شهادة أو تقرير، ودوّر بيطلعلك كل ملف فيه هالكلمة، مع الجملة ورقم الصفحة. بشتغل بدون إنترنت، بالعربي والإنجليزي، وبيقرأ كمان الأوراق الممسوحة والصور.
+
+![دوّر وهو بلاقي كلمة «فاتورة» بملف Word وبجدول Excel](docs/screenshot-ar.webp)
+
+1. نزّل **Dawwer.exe** من [آخر إصدار](https://github.com/mohammadabulebda00/dawwer/releases/latest). ما بدّه تثبيت ولا Python.
+2. افتحه، اختار المجلدات اللي بدك تدوّر فيها، واكبس **يلا نبلّش**.
+3. اكتب كلمة، والنتائج بتطلع وانت بتكتب.
+
+- `احمد` بلاقي `أحمد`، و`شهاده` بلاقي `شهادة`، و`دفاتر` بلاقي `الدفاتر`. التشكيل والتطويل ما بأثروا.
+- كل اشي بضل على جهازك. البرنامج بس بيقرأ ملفاتك، وما بغيّر ولا بيحذف اشي.
+- لقراءة الصور والأوراق الممسوحة بالعربي، لازم تكون اللغة العربية مضافة بإعدادات ويندوز.
+
+</div>
+
+## License
+
+MIT
