@@ -7,6 +7,14 @@
 
 ![Dawwer finding the word "March" in a photographed electricity bill and in a slide](docs/screenshot-en.webp)
 
+## What makes it different
+
+- **You don't need the file name.** You remember what the file says, not what you called it. Dawwer finds `scan_0042.pdf` when you type "rent", because the word is inside.
+- **It reads scans and photos.** A photographed bill or a scanned contract has no text at all, only pixels. Dawwer reads the words in them, in Arabic and English.
+- **It understands Arabic spelling.** It finds the word however it was typed: with or without hamza, ة or ه, with diacritics or with «ال» in front.
+- **It shows where.** Each result shows the sentence with your words highlighted, and the page, sheet or slide it is on.
+- **It stays on your computer.** No account, no upload, no internet.
+
 ## Download and use
 
 1. Download **Dawwer.exe** from the [latest release](https://github.com/mohammadabulebda00/dawwer/releases/latest). Nothing to install, no Python needed.
@@ -85,6 +93,16 @@ Every tagged release is built by [GitHub Actions](.github/workflows/release.yml)
 **دوّر على أي ملف من الكلام اللي جوّاه.** اكتب كلمة بتتذكرها من عقد أو فاتورة أو شهادة أو تقرير، ودوّر بيطلعلك كل ملف فيه هالكلمة، مع الجملة ورقم الصفحة. بشتغل بدون إنترنت، بالعربي والإنجليزي، وبيقرأ كمان الأوراق الممسوحة والصور.
 
 ![دوّر وهو بلاقي كلمة «فاتورة» بملف Word وبجدول Excel](docs/screenshot-ar.webp)
+
+### شو المميز فيه
+
+- **ما بتحتاج تتذكر اسم الملف.** إحنا بنتذكر شو مكتوب بالملف، مش شو سمّيناه. إذا كتبت «إيجار»، دوّر بيلاقي `scan_0042.pdf` لأن الكلمة جوّاه.
+- **بيقرأ الأوراق الممسوحة والصور.** صورة الفاتورة أو العقد الممسوح ما فيها نص أصلًا، بس دوّر بيقرأ الكلام اللي فيها، عربي وإنجليزي.
+- **بيفهم كتابة العربي.** بيلاقي الكلمة كيف ما انكتبت: بهمزة أو بدونها، بـة أو ـه، مشكّلة، أو قبلها «ال».
+- **بيورجيك وين.** كل نتيجة فيها الجملة والكلمة مظللة، ورقم الصفحة أو الورقة أو الشريحة.
+- **كل اشي بضل على جهازك.** بدون حساب، وبدون رفع ملفات، وبدون إنترنت.
+
+### التنزيل والاستعمال
 
 1. نزّل **Dawwer.exe** من [آخر إصدار](https://github.com/mohammadabulebda00/dawwer/releases/latest). ما بدّه تثبيت ولا Python.
 2. افتحه، اختار المجلدات اللي بدك تدوّر فيها، واكبس **يلا نبلّش**.
