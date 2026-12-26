@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import asyncio
 import re
 import sys
@@ -11,6 +12,16 @@ from PIL import Image
 
 _engines = None
 _lock = threading.Lock()
+
+
+def release_engines():
+    """Drop WinRT references before Qt tears down the Windows apartment."""
+    global _engines
+    with _lock:
+        _engines = None
+
+
+atexit.register(release_engines)
 
 
 def _load():
