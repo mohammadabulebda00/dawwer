@@ -186,3 +186,9 @@ Every tagged release is built by [GitHub Actions](.github/workflows/release.yml)
 ## License
 
 MIT
+
+### Indexed preview
+
+Select a search result and press Ctrl+P to preview the first ten indexed sections (up to 3,000
+characters each) without opening the document. The app watches the selected root directories for changes and rescans every ten minutes for nested edits.
+F5 refreshes immediately. The first refresh after upgrading reindexes old timestamps once.

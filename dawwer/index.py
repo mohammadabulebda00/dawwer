@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS files (
     kind TEXT NOT NULL,
     size INTEGER NOT NULL,
     mtime REAL NOT NULL,
+    mtime_ns INTEGER,
     status TEXT NOT NULL,
     ocr INTEGER NOT NULL DEFAULT 0
 );
@@ -94,6 +95,14 @@ def folder_keys(folders: Iterable[str]) -> list[str]:
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.executescript(SCHEMA)
+    def has_timestamp():
+        return any(row[1] == "mtime_ns" for row in conn.execute("PRAGMA table_info(files)"))
+
+    if not has_timestamp():
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not has_timestamp():
+                conn.execute("ALTER TABLE files ADD COLUMN mtime_ns INTEGER")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, and much faster while indexing
     return conn
@@ -178,19 +187,14 @@ class Index:
                 tick_commit[0] = time.time()
         tick_commit = [time.time()]
 
-        known = {row[0]: (row[1], row[2], row[3]) for row in conn.execute("SELECT path, id, size, mtime FROM files")}
-        entries = []
-        for entry in walk(folders):
-            entries.append(entry)
-            state.found += 1
-            report()
-            if stopped():
-                break
-
+        roots = folder_keys(folders)
+        known = {row[0]: row[1:] for row in conn.execute("SELECT path, id, size, mtime_ns, status FROM files")
+                 if prune or under(row[0], roots)}
         present = set()
-        for entry in entries:
+        for entry in walk(folders):
             if stopped():
                 break
+            state.found += 1
             path = entry.path
             present.add(path)
             state.current = path
@@ -201,7 +205,7 @@ class Index:
                 state.done += 1
                 continue
             old = known.get(path)
-            if old and old[1] == info.st_size and abs(old[2] - info.st_mtime) < 1:
+            if old and old[1] == info.st_size and old[2] == info.st_mtime_ns and not old[3].startswith("error:"):
                 state.unchanged += 1
             else:
                 self._read(conn, path, entry.name, info, False, old[0] if old else None, state)
@@ -210,7 +214,6 @@ class Index:
             report()
 
         if not stopped():
-            roots = folder_keys(folders)
             # A drive that is unplugged or a network share that is offline keeps its files.
             online = folder_keys(f for f in folders if os.path.isdir(f))
             for path, (file_id, *_rest) in known.items():
@@ -224,10 +227,19 @@ class Index:
         conn.commit()
 
         if use_ocr and not stopped():
-            pending = conn.execute("SELECT id, path FROM files WHERE ocr=0 ORDER BY kind='image', size").fetchall()
-            state.phase, state.ocr_total, state.ocr_done = "ocr", len(pending), 0
+            conn.execute("CREATE TEMP TABLE pending AS SELECT id, path FROM files "
+                         "WHERE ocr=0 ORDER BY kind='image', size")
+
+            def scoped_rows():
+                cursor = conn.execute("SELECT id, path FROM pending ORDER BY rowid")
+                while batch := cursor.fetchmany(128):
+                    for row in batch:
+                        if row[1] in present:
+                            yield row
+
+            state.phase, state.ocr_total, state.ocr_done = "ocr", sum(1 for _ in scoped_rows()), 0
             report(True)
-            for file_id, path in pending:
+            for file_id, path in scoped_rows():
                 if stopped():
                     break
                 state.current = path
@@ -286,8 +298,8 @@ class Index:
         if old_id is not None:
             self._delete(conn, old_id)
         kind = KIND_OF.get(os.path.splitext(name)[1].lower(), "text")
-        cur = conn.execute("INSERT INTO files(path, name, kind, size, mtime, status, ocr) VALUES (?,?,?,?,?,?,?)",
-                           (path, name, kind, info.st_size, info.st_mtime, status, int(done_ocr)))
+        cur = conn.execute("INSERT INTO files(path, name, kind, size, mtime, mtime_ns, status, ocr) VALUES (?,?,?,?,?,?,?,?)",
+                           (path, name, kind, info.st_size, info.st_mtime, info.st_mtime_ns, status, int(done_ocr)))
         file_id = cur.lastrowid
         name_index = T.index_text(os.path.splitext(name)[0].replace("_", " ").replace("-", " "))
         # Every file gets a name-only row, so a file is found by its name even when its text is empty.
@@ -345,13 +357,19 @@ class Index:
                         hit.place, bodies[path] = place, body
                     if place and place not in hit.places and len(hit.places) < 30:
                         hit.places.append(place)
-            except sqlite3.OperationalError:
-                return []
+            except sqlite3.OperationalError as error:
+                raise RuntimeError(f"Search failed: {error}") from error
         for path, body in bodies.items():
             hits[path].snippet = T.snippet(body, query)
         for hit in hits.values():
-            hit.places.sort(key=lambda p: [int(x) if x.isdigit() else x for x in p.split()])
+            hit.places.sort(key=lambda p: [(0, int(x)) if x.isdecimal() else (1, x.casefold()) for x in p.split()])
         return list(hits.values())
+
+    def preview(self, path: str) -> list[tuple[str, str]]:
+        with self.lock:
+            return self.conn.execute(
+                "SELECT place, substr(body, 1, 3000) FROM chunks JOIN files ON files.id=chunks.file_id "
+                "WHERE files.path=? AND body<>'' ORDER BY chunks.id LIMIT 10", (path,)).fetchall()
 
     def stats(self) -> dict:
         with self.lock:

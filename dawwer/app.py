@@ -9,12 +9,12 @@ import sys
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QTextDocument
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QCompleter, QDialog, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout,
+                               QMessageBox, QProgressBar, QPlainTextEdit, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from . import __version__, ocr
@@ -362,6 +362,19 @@ class Window(QMainWindow):
         self.auto = QTimer(self, interval=10 * 60 * 1000)
         self.auto.timeout.connect(self.refresh_index)
         self.auto.start()
+        self.changes = QTimer(self, singleShot=True, interval=2500)
+        self.changes.timeout.connect(self.refresh_index)
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(lambda _: self.changes.start())
+        self.watch_folders()
+
+    def watch_folders(self):
+        old = set(self.watcher.directories())
+        current = {path for path in self.settings.folders if os.path.isdir(path)}
+        if old - current:
+            self.watcher.removePaths(sorted(old - current))
+        if current - old:
+            self.watcher.addPaths(sorted(current - old))
 
     def add_shortcuts(self) -> None:
         def on(keys, what):
@@ -373,8 +386,23 @@ class Window(QMainWindow):
         on("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll()))
         on("Esc", lambda: (self.search.clear(), self.search.setFocus()))
         on("F5", self.refresh_index)
+        on("Ctrl+P", self.preview_current)
         on("Ctrl+Return", lambda: self.current_path() and show_in_folder(self.current_path()))
         on("Ctrl+Shift+C", lambda: self.current_path() and self.copy_path(self.current_path()))
+
+    def preview_current(self):
+        path = self.current_path()
+        if not path:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(os.path.basename(path))
+        dialog.resize(680, 520)
+        text = QPlainTextEdit(dialog)
+        text.setReadOnly(True)
+        content = "\n\n".join(f"{self.t.place(place)}\n{body}" for place, body in self.index.preview(path))
+        text.setPlainText(content or ("لا يوجد نص مفهرس" if self.t.rtl else "No indexed text"))
+        QVBoxLayout(dialog).addWidget(text)
+        dialog.exec()
 
     def current_path(self) -> str | None:
         item = self.list.currentItem()
@@ -653,7 +681,11 @@ class Window(QMainWindow):
             return self.show_message(self.t("empty_title"), self.t("empty_body"))
         kinds = None if self.filter == "all" else {self.filter}
         limit = 100
-        hits = self.index.search(query, kinds, limit=limit, newest=self.newest)
+        try:
+            hits = self.index.search(query, kinds, limit=limit, newest=self.newest)
+        except RuntimeError as error:
+            self.count.clear()
+            return self.show_message("تعذر البحث" if self.t.rtl else "Search failed", str(error))
         self.list.setUpdatesEnabled(False)
         self.list.clear()
         self.cards = []
@@ -729,6 +761,7 @@ class Window(QMainWindow):
                 self.worker.stop.set()
             return
         self.reload_folders()
+        self.watch_folders()
         self.worker = Indexer(self.index.path, list(self.settings.folders),
                               self.settings.ocr and bool(ocr.available()), prune=self.own_index)
         self.thread = QThread(self)
@@ -746,11 +779,9 @@ class Window(QMainWindow):
         if state.phase == "ocr":
             self.bar.setRange(0, max(state.ocr_total, 1))
             self.bar.setValue(state.ocr_done)
-        elif state.done == 0:
-            self.bar.setRange(0, 0)
         else:
-            self.bar.setRange(0, max(state.found, 1))
-            self.bar.setValue(state.done)
+            # Discovery and indexing stream together, so the final total is unknown.
+            self.bar.setRange(0, 0)
         self.update_status()
         # Text documents are searchable now. Refresh results so they appear without waiting for OCR.
         if first_ocr and self.search.text().strip():
@@ -775,7 +806,7 @@ class Window(QMainWindow):
         if s is not None and not s.finished and s.phase == "ocr":
             text = t("ocr_progress", done=f"{s.ocr_done:,}", total=f"{s.ocr_total:,}", files=files)
         elif s is not None and not s.finished:
-            text = t("finding", found=f"{s.found:,}") if s.done == 0 else t("updating", done=f"{s.done:,}", found=f"{s.found:,}")
+            text = t("finding", found=f"{s.found:,}")
             if s.current:
                 text += "   ·   " + os.path.basename(s.current)
         elif s is not None:

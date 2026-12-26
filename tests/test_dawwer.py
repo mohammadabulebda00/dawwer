@@ -139,6 +139,57 @@ class IndexTests(unittest.TestCase):
     def names(self, query, kinds=None):
         return [h.name for h in self.index.search(query, kinds)]
 
+    def test_migrate_and_scope_ocr(self):
+        import sqlite3
+        from dawwer.index import SCHEMA
+        db = os.path.join(self.dir.name, "old.db")
+        old = sqlite3.connect(db)
+        old.executescript(SCHEMA.replace("mtime_ns INTEGER,", ""))
+        old.execute("INSERT INTO files(path,name,kind,size,mtime,status,ocr) VALUES(?,?,?,?,?,?,0)",
+                    (os.path.join(self.dir.name, "other.jpg"), "other.jpg", "image", 1, 1, "ok"))
+        old.commit()
+        old.close()
+        migrated = Index(db)
+        try:
+            migrated.update([self.files])
+            self.assertEqual(migrated.conn.execute("SELECT ocr FROM files WHERE name='other.jpg'").fetchone(), (0,))
+            self.assertTrue(migrated.search("budget"))
+        finally:
+            migrated.close()
+
+    def test_database_error_is_visible(self):
+        self.index.conn.execute("DROP TABLE search")
+        with self.assertRaisesRegex(RuntimeError, "Search failed"):
+            self.index.search("budget")
+
+    def test_sheet_names_and_preview(self):
+        import openpyxl
+        path = os.path.join(self.files, "mixed.xlsx")
+        book = openpyxl.Workbook()
+        book.active.title = "2026"
+        book.active.append(["needle"])
+        book.create_sheet("Sales").append(["needle"])
+        book.save(path)
+        self.index.update([self.files], use_ocr=False)
+        self.assertEqual(self.index.search("needle")[0].places, ["sheet 2026", "sheet Sales"])
+        self.assertEqual(len(self.index.preview(path)), 2)
+
+    def test_retry_and_fast_update(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        path = Path(self.files, "change.txt")
+        path.write_text("alpha")
+        stamp = path.stat().st_mtime_ns
+        with patch("dawwer.index.extract", side_effect=OSError("busy")):
+            self.index.update([self.files], use_ocr=False)
+        self.index.update([self.files], use_ocr=False)
+        self.assertIn(path.name, self.names("alpha"))
+        path.write_text("bravo")
+        os.utime(path, ns=(stamp, stamp + 200_000_000))
+        self.index.update([self.files], use_ocr=False)
+        self.assertIn(path.name, self.names("bravo"))
+        self.assertNotIn(path.name, self.names("alpha"))
+
     def test_search_and_update(self):
         state = self.index.update([self.files], use_ocr=False)
         self.assertEqual((state.found, state.added), (3, 3))
