@@ -19,6 +19,18 @@
 - **It shows where.** Each result shows the sentence with your words highlighted, and the page, sheet or slide it is on.
 - **It stays on your computer.** No account, no upload, no internet.
 
+## Search tricks
+
+| Type | You get |
+| --- | --- |
+| `rent contract` | files with both words, in any order |
+| `"notice period"` | the exact phrase |
+| `invoice -paid` | invoices, without the files that say "paid" anywhere |
+
+**Newest first** sorts by date. Each result also lists the other pages that match.
+
+In the window: drag a folder onto it to add it, `Enter` opens a result, `Ctrl+Enter` shows it in its folder, `Ctrl+Shift+C` copies its path, `Esc` clears, `F5` reads new files now (it also does that by itself every 10 minutes). Right-click a result for the same actions.
+
 ## Use it from your AI agent (MCP)
 
 Coding agents read plain text well, but they stall on a scanned contract, a photographed receipt, an Excel sheet or a 300-page PDF. Dawwer gives them four tools:
@@ -80,8 +92,10 @@ Windows may show "Windows protected your PC" the first time, because the app is 
 | --- | --- |
 | PDF, including scanned pages with no text | the page |
 | Word (.docx), OpenDocument text | the file |
-| Excel (.xlsx), OpenDocument sheets, CSV | the sheet |
-| PowerPoint (.pptx), OpenDocument slides | the slide |
+| Excel (.xlsx, .xls, .xlsb), OpenDocument sheets, CSV | the sheet |
+| PowerPoint (.pptx) with speaker notes, OpenDocument slides | the slide |
+| Saved emails (.eml) | the file |
+| Ebooks (.epub) | the chapter |
 | Text, Markdown, HTML, RTF, subtitles, code files | the file |
 | Photos and screenshots (JPG, PNG, TIFF, BMP, WebP, GIF) | the file |
 
@@ -115,7 +129,8 @@ dawwer                                   # open the window (needs the [app] extr
 dawwer mcp --folder "D:\Documents"       # run as an MCP server over stdio
 dawwer index "D:\Documents" --no-ocr     # build or update the index
 dawwer search "عقد الإيجار" --json        # search from scripts
-dawwer search invoice --kind pdf --kind excel --limit 50
+dawwer search invoice --kind pdf --kind excel --limit 50 --newest
+dawwer status                            # how many files, from which folders
 ```
 
 `search` exits with 0 when something is found and 1 when nothing is. `--db` points to another index file.
@@ -124,7 +139,7 @@ How it works:
 
 - **Index:** SQLite FTS5 with bm25 ranking (file name weighted above body text), WAL mode so search keeps working while indexing.
 - **Arabic:** text is normalized before indexing and before searching (`dawwer/text.py`), with a character map so snippets highlight the original words.
-- **Extraction:** pypdfium2 for PDF text and page images, the Office Open XML and OpenDocument zip formats read directly, openpyxl for sheets.
+- **Extraction:** pypdfium2 for PDF text and page images, the Office Open XML and OpenDocument zip formats read directly, calamine for Excel sheets.
 - **OCR:** `Windows.Media.Ocr` through the `winrt` packages. English runs first; the Arabic engine runs when the page isn't clearly English.
 - **MCP:** the official Python SDK (`mcp` 2.x), stdio transport; the tools live in `dawwer/mcp_server.py`.
 - **Window:** PySide6 (Qt), which shapes and highlights mixed Arabic and English text correctly.
@@ -162,6 +177,7 @@ Every tagged release is built by [GitHub Actions](.github/workflows/release.yml)
 3. اكتب كلمة، والنتائج بتطلع وانت بتكتب.
 
 - `احمد` بلاقي `أحمد`، و`شهاده` بلاقي `شهادة`، و`دفاتر` بلاقي `الدفاتر`. التشكيل والتطويل ما بأثروا.
+- حط الجملة بين علامتي تنصيص لتلاقيها زي ما هي، وحط `-` قبل الكلمة إذا ما بدك تطلعلك الملفات اللي فيها.
 - كل اشي بضل على جهازك. البرنامج بس بيقرأ ملفاتك، وما بغيّر ولا بيحذف اشي.
 - لقراءة الصور والأوراق الممسوحة بالعربي، لازم تكون اللغة العربية مضافة بإعدادات ويندوز.
 

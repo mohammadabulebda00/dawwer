@@ -74,7 +74,9 @@ class TextTests(unittest.TestCase):
         self.assertEqual(marked, ["مسكِ", "الدفاترِ"])
 
     def test_query_with_quotes_and_symbols_is_safe(self):
-        self.assertEqual(T.fts_query('"hello" AND (world)'), '"hello"* AND "and"* AND "world"*')
+        self.assertEqual(T.fts_query('"hello" AND (world)'), '"hello" AND "and"* AND "world"*')
+        self.assertEqual(T.fts_query('cat -dog -"big fish"'), '"cat"*')
+        self.assertEqual(T.excluded_query('cat -dog -"big fish"'), '"dog" OR "big fish"')
         self.assertEqual(T.fts_query("  ...  "), "")
 
 
@@ -103,9 +105,17 @@ class ExtractTests(unittest.TestCase):
         self.assertIn("عقد إيجار", extract(os.path.join(self.d, "a.docx"))[0][1])
         self.assertEqual(extract(os.path.join(self.d, "b.pptx"))[1], ("slide 2", "خطة التسويق"))
         self.assertEqual([p for p, _ in extract(os.path.join(self.d, "c.pdf"))], ["page 1", "page 2"])
+        with open(os.path.join(self.d, "f.eml"), "w", encoding="utf-8") as f:
+            f.write("Subject: Lease renewal\nFrom: a@example.com\nContent-Type: text/plain\n\nPlease sign the lease.")
+        with zipfile.ZipFile(os.path.join(self.d, "g.epub"), "w") as z:
+            z.writestr("OPS/ch1.xhtml", "<html><body><p>Once upon a harbour</p></body></html>")
+        self.assertIn("Lease renewal", extract(os.path.join(self.d, "f.eml"))[0][1])
+        self.assertIn("sign the lease", extract(os.path.join(self.d, "f.eml"))[0][1])
+        self.assertEqual(extract(os.path.join(self.d, "g.epub"))[0][0], "chapter 1")
+
         place, body = extract(os.path.join(self.d, "d.xlsx"))[0]
         self.assertEqual(place, "sheet Sales")
-        self.assertIn("قهوة", body)
+        self.assertIn("قهوة  12", body)
         self.assertEqual(extract(os.path.join(self.d, "e.txt"))[0][1], "ملاحظات الاجتماع")
 
 
@@ -163,8 +173,39 @@ class IndexTests(unittest.TestCase):
         self.index.update([self.files], use_ocr=False)
         other = os.path.join(self.dir.name, "other")
         os.makedirs(other)
-        self.index.update([other], use_ocr=False)
+        self.index.update([other], use_ocr=False, prune=True)
         self.assertEqual(self.index.stats()["seen"], 0)
+
+    def test_indexing_one_folder_keeps_the_others(self):
+        self.index.update([self.files], use_ocr=False)
+        other = os.path.join(self.dir.name, "other")
+        os.makedirs(other)
+        with open(os.path.join(other, "garden.txt"), "w") as f:
+            f.write("garden")
+        self.index.update([other], use_ocr=False)
+        self.assertEqual(self.index.stats()["seen"], 4)
+        self.assertEqual(self.names("garden"), ["garden.txt"])
+
+    def test_unplugged_folder_keeps_its_files(self):
+        self.index.update([self.files], use_ocr=False)
+        os.rename(self.files, self.files + "-away")
+        self.index.update([self.files], use_ocr=False, prune=True)
+        self.assertEqual(self.index.stats()["seen"], 3)
+
+    def test_phrase_exclusion_and_arabic_article(self):
+        self.index.update([self.files], use_ocr=False)
+        self.assertEqual(self.names("الدفاتر"), ["certificate.docx"])
+        self.assertEqual(self.names('"مسك الدفاتر"'), ["certificate.docx"])
+        self.assertEqual(self.names('"الدفاتر مسك"'), [])
+        self.assertEqual(self.names("report -regression"), [])
+        self.assertEqual(self.names("report", None), ["report.pdf"])
+        [hit] = self.index.search("re")          # «re» is on both pages
+        self.assertEqual(hit.places, ["page 1", "page 2"])
+
+    def test_search_is_limited_to_folders(self):
+        self.index.update([self.files], use_ocr=False)
+        self.assertEqual(self.index.search("budget", folders=[os.path.join(self.dir.name, "elsewhere")]), [])
+        self.assertEqual(len(self.index.search("budget", folders=[self.files])), 1)
 
     def test_command_line(self):
         db = os.path.join(self.dir.name, "cli.db")

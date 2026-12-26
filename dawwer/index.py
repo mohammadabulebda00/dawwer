@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
 from . import text as T
-from .extract import KIND_OF, Skip, extract
+from .extract import KIND_OF, Skip, Stopped, extract
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -78,12 +78,24 @@ class Hit:
     snippet: list
     size: int
     mtime: float
+    places: list = field(default_factory=list)  # every page / sheet / slide that matches
+
+
+def under(path: str, roots: list[str]) -> bool:
+    """True when path is one of the folders or inside one."""
+    path = os.path.normcase(path)
+    return any(path == root or path.startswith(root + os.sep) for root in roots)
+
+
+def folder_keys(folders: Iterable[str]) -> list[str]:
+    return [os.path.normcase(os.path.abspath(f)).rstrip("\\/") for f in folders]
 
 
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.executescript(SCHEMA)
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, and much faster while indexing
     return conn
 
 
@@ -140,8 +152,11 @@ class Index:
     # ---------------------------------------------------------------- building
     def update(self, folders: list[str], use_ocr: bool = True,
                progress: Callable[[Progress], None] | None = None,
-               stop: threading.Event | None = None) -> Progress:
-        """Bring the index up to date. Safe to run while searching.
+               stop: threading.Event | None = None, prune: bool = False) -> Progress:
+        """Bring the index up to date for these folders. Safe to run while searching.
+
+        Files indexed from other folders stay, unless prune is set: then `folders` is the
+        complete list and everything outside it is dropped.
 
         Pass 1 reads new and changed files without OCR, so text documents are
         searchable within minutes. Pass 2 runs OCR on images and scanned PDF
@@ -195,10 +210,14 @@ class Index:
             report()
 
         if not stopped():
-            roots = [os.path.normcase(os.path.abspath(f)).rstrip("\\/") + os.sep for f in folders]
+            roots = folder_keys(folders)
+            # A drive that is unplugged or a network share that is offline keeps its files.
+            online = folder_keys(f for f in folders if os.path.isdir(f))
             for path, (file_id, *_rest) in known.items():
-                inside = any(os.path.normcase(path).startswith(r) for r in roots)
-                if path not in present and (not inside or not os.path.exists(path)):
+                if path in present:
+                    continue
+                gone = under(path, online) and not os.path.exists(path)
+                if gone or (prune and not under(path, roots)):
                     with self.lock:
                         self._delete(conn, file_id)
                     state.removed += 1
@@ -217,12 +236,18 @@ class Index:
                 except OSError:
                     state.ocr_done += 1
                     continue
-                self._read(conn, path, os.path.basename(path), info, True, file_id, state)
+                try:
+                    self._read(conn, path, os.path.basename(path), info, True, file_id, state, stopped)
+                except Stopped:
+                    break  # stays marked as not read, so the next run does it
                 state.ocr_done += 1
                 commit()
                 report()
 
         conn.commit()
+        if state.added > 200 or state.removed > 200:
+            conn.execute("INSERT INTO search(search) VALUES ('optimize')")
+            conn.commit()
         conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         conn.close()
         state.finished = not stopped()
@@ -230,11 +255,13 @@ class Index:
         report(True)
         return state
 
-    def _read(self, conn, path, name, info, use_ocr, old_id, state) -> None:
+    def _read(self, conn, path, name, info, use_ocr, old_id, state, stop=None) -> None:
         flags: dict = {}
         try:
-            parts = extract(path, use_ocr, flags)
+            parts = extract(path, use_ocr, flags, stop)
             status = "ok"
+        except Stopped:
+            raise
         except Skip as reason:
             parts, status = [], f"skip:{reason}"
         except Exception as error:  # A broken file must never stop the index.
@@ -271,7 +298,8 @@ class Index:
                          (cur.lastrowid, name_index, T.index_text(body)))
 
     # ---------------------------------------------------------------- reading
-    def search(self, query: str, kinds: set[str] | None = None, limit: int = 100) -> list[Hit]:
+    def search(self, query: str, kinds: set[str] | None = None, limit: int = 100,
+               folders: list[str] | None = None, newest: bool = False) -> list[Hit]:
         match = T.fts_query(query)
         if not match:
             return []
@@ -279,32 +307,51 @@ class Index:
             SELECT f.path, f.name, f.kind, c.place, c.body, f.size, f.mtime, bm25(search, 8.0, 1.0) AS rank
             FROM search JOIN chunks c ON c.id = search.rowid JOIN files f ON f.id = c.file_id
             WHERE search MATCH ? {kinds}
-            ORDER BY rank LIMIT ?
+            ORDER BY {order}
         """
         args: list = [match]
         clause = ""
         if kinds:
             clause = "AND f.kind IN (%s)" % ",".join("?" * len(kinds))
             args += sorted(kinds)
-        args.append(limit * 8)
+        order = "f.mtime DESC, rank" if newest else "rank"
+        roots = None if folders is None else folder_keys(folders)
+        hits: dict[str, Hit] = {}
+        bodies: dict[str, str] = {}
+        extra = 0
+        without = T.excluded_query(query)
         with self.lock:
             try:
-                rows = self.conn.execute(sql.format(kinds=clause), args).fetchall()
+                banned = set()
+                if without:  # a word on any page leaves the whole file out
+                    banned = {row[0] for row in self.conn.execute(
+                        "SELECT DISTINCT f.path FROM search JOIN chunks c ON c.id = search.rowid "
+                        "JOIN files f ON f.id = c.file_id WHERE search MATCH ?", (without,))}
+                rows = self.conn.execute(sql.format(kinds=clause, order=order), args)
+                for path, name, kind, place, body, size, mtime, _rank in rows:
+                    if path in banned:
+                        continue
+                    hit = hits.get(path)
+                    if hit is None:
+                        if len(hits) >= limit:
+                            extra += 1
+                            if extra > 500:  # enough spare rows to complete the places of the files shown
+                                break
+                            continue
+                        if roots is not None and not under(path, roots):
+                            continue
+                        hit = hits[path] = Hit(path, name, kind, "", [], size, mtime)
+                    if body and path not in bodies:  # prefer a row with text over the name-only row
+                        hit.place, bodies[path] = place, body
+                    if place and place not in hit.places and len(hit.places) < 30:
+                        hit.places.append(place)
             except sqlite3.OperationalError:
                 return []
-        hits, seen = [], {}
-        for path, name, kind, place, body, size, mtime, _rank in rows:
-            if path in seen:
-                # Prefer a row with text over the name-only row.
-                hit = hits[seen[path]]
-                if not hit.place and not hit.snippet and body:
-                    hits[seen[path]] = Hit(path, name, kind, place, T.snippet(body, query), size, mtime)
-                continue
-            seen[path] = len(hits)
-            hits.append(Hit(path, name, kind, place, T.snippet(body, query) if body else [], size, mtime))
-            if len(hits) >= limit:
-                break
-        return hits
+        for path, body in bodies.items():
+            hits[path].snippet = T.snippet(body, query)
+        for hit in hits.values():
+            hit.places.sort(key=lambda p: [int(x) if x.isdigit() else x for x in p.split()])
+        return list(hits.values())
 
     def stats(self) -> dict:
         with self.lock:

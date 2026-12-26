@@ -43,6 +43,10 @@ STRINGS = {
         "suggest_onedrive": "OneDrive",
         "place_page": "page {n}", "place_slide": "slide {n}", "place_sheet": "sheet {n}",
         "name_match": "Name matches",
+        "newest": "Newest first", "refresh": "Refresh",
+        "also_on": "Also on: {places}",
+        "open_failed": "Couldn't open this file. It may have been moved or deleted.",
+        "drop_added": "Folder added",
     },
     "ar": {
         "app": "دوّر",
@@ -80,6 +84,10 @@ STRINGS = {
         "suggest_onedrive": "OneDrive",
         "place_page": "صفحة {n}", "place_slide": "شريحة {n}", "place_sheet": "ورقة {n}",
         "name_match": "الاسم مطابق",
+        "newest": "الأحدث أولًا", "refresh": "تحديث الملفات",
+        "also_on": "موجود كمان: {places}",
+        "open_failed": "ما قدرت أفتح الملف. يمكن انّقل أو انحذف.",
+        "drop_added": "انضاف المجلد",
     },
 }
 

@@ -66,18 +66,64 @@ def query_terms(query: str) -> list[str]:
     return [w for w in WORD.findall(normalize(query)) if w]
 
 
+# "exact phrase", -excluded, or a plain word.
+_TOKEN = re.compile(r'(-?)["“”«]([^"“”«»]*)["“”»]|(-?)([^\s"“”«»]+)')
+
+
+def parse_query(query: str) -> tuple[list[tuple[str, bool]], list[str]]:
+    """Split what a person typed into ([(term, is_phrase)], [excluded terms]), all normalized."""
+    wanted, excluded = [], []
+    for match in _TOKEN.finditer(query):
+        quoted = match.group(2) is not None
+        minus = match.group(1) if quoted else match.group(3)
+        words = query_terms(match.group(2) if quoted else match.group(4))
+        if not words:
+            continue
+        if minus:
+            excluded.append(" ".join(words))
+        elif quoted:
+            wanted.append((" ".join(words), True))
+        else:
+            wanted += [(word, False) for word in words]
+    return wanted, excluded
+
+
+def forms(term: str) -> list[str]:
+    """A word as typed, plus its bare form: «الدفاتر» also finds «دفاتر»."""
+    if ARABIC.match(term):
+        bare = stem(term)
+        # Three letters at least, so «الله» doesn't turn into every word starting «له».
+        if bare != term and len(bare) >= 3:
+            return [term, bare]
+    return [term]
+
+
 def fts_query(query: str) -> str:
-    """Turn what a person typed into an FTS5 query: every word must appear, as a prefix."""
+    """Turn what a person typed into an FTS5 query: every word must appear, as a prefix.
+
+    "quoted words" must appear together and in order. -words are handled by excluded_query.
+    """
+    wanted, _ = parse_query(query)
     parts = []
-    for term in query_terms(query):
-        term = term.replace('"', "")
-        parts.append(f'"{term}"*')
+    for term, phrase in wanted:
+        if phrase:
+            parts.append(f'"{term}"')
+        else:
+            options = [f'"{form}"*' for form in forms(term)]
+            parts.append(options[0] if len(options) == 1 else "(" + " OR ".join(options) + ")")
     return " AND ".join(parts)
+
+
+def excluded_query(query: str) -> str:
+    """FTS5 query for what the person typed with a minus: files that match it are left out."""
+    return " OR ".join(f'"{term}"' for term in parse_query(query)[1])
 
 
 def snippet(text: str, query: str, width: int = 220) -> list[tuple[str, bool]]:
     """Return [(text, highlighted)] around the first match, using the original characters."""
-    terms = sorted({t for t in query_terms(query) if t}, key=len, reverse=True)
+    wanted, _ = parse_query(query)
+    terms = sorted({form for term, phrase in wanted for form in ([term] if phrase else forms(term))},
+                   key=len, reverse=True)
     norm, where = normalize_with_map(text)
     spans = []
     for term in terms:

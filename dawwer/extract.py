@@ -1,13 +1,17 @@
-"""Read the text inside documents, spreadsheets, slides, PDFs and images."""
+"""Read the text inside documents, spreadsheets, slides, PDFs, emails, ebooks and images."""
 
 from __future__ import annotations
 
+import datetime
+import email
 import html
 import io
 import os
+import posixpath
 import re
 import zipfile
-from typing import Iterator
+from email import policy
+from typing import Callable, Iterator
 from xml.etree import ElementTree
 
 from . import ocr
@@ -15,11 +19,11 @@ from . import ocr
 KINDS = {
     "pdf": {".pdf"},
     "word": {".docx", ".docm", ".odt"},
-    "excel": {".xlsx", ".xlsm", ".ods", ".csv", ".tsv"},
+    "excel": {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods", ".csv", ".tsv"},
     "slides": {".pptx", ".pptm", ".odp"},
     "text": {".txt", ".md", ".rtf", ".json", ".xml", ".html", ".htm", ".log", ".ini", ".cfg", ".yaml",
              ".yml", ".py", ".js", ".ts", ".css", ".sql", ".bat", ".ps1", ".sh", ".java", ".c", ".cpp",
-             ".h", ".cs", ".php", ".srt", ".vtt", ".tex"},
+             ".h", ".cs", ".php", ".srt", ".vtt", ".tex", ".eml", ".epub"},
     "image": {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".gif"},
 }
 KIND_OF = {ext: kind for kind, exts in KINDS.items() for ext in exts}
@@ -28,11 +32,15 @@ MAX_TEXT_FILE = 20 * 1024 * 1024
 MAX_DOC_FILE = 200 * 1024 * 1024
 MAX_IMAGE_FILE = 40 * 1024 * 1024
 MAX_CHARS = 3_000_000
-OCR_PAGES = 40  # scanned pages read per PDF
+OCR_PAGES = 200  # scanned pages read per PDF
 
 
 class Skip(Exception):
     """The file is readable but has nothing useful to index."""
+
+
+class Stopped(Exception):
+    """The caller asked to stop in the middle of a long file."""
 
 
 def kind_of(path: str) -> str | None:
@@ -63,13 +71,47 @@ def _plain(path: str, ext: str) -> Iterator[tuple[str, str]]:
         raise Skip("binary")
     text = _decode(data)
     if ext in (".html", ".htm", ".xml"):
-        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
-        text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+        text = _strip_tags(text)
     elif ext == ".rtf":
         text = re.sub(r"\\u(-?\d+)\??", lambda m: chr(int(m.group(1)) % 65536), text)
         text = re.sub(r"\\'([0-9a-f]{2})", lambda m: bytes.fromhex(m.group(1)).decode("cp1256", "replace"), text)
         text = re.sub(r"\\[a-z]+-?\d* ?|[{}]", " ", text)
     yield "", text
+
+
+def _strip_tags(markup: str) -> str:
+    markup = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", markup)
+    return html.unescape(re.sub(r"<[^>]+>", " ", markup))
+
+
+def _eml(path: str) -> Iterator[tuple[str, str]]:
+    if os.path.getsize(path) > MAX_DOC_FILE:
+        raise Skip("too large")
+    with open(path, "rb") as f:
+        message = email.message_from_binary_file(f, policy=policy.default)
+    lines = [f"{key}: {message[key]}" for key in ("Subject", "From", "To", "Date") if message[key]]
+    lines += [part.get_filename() for part in message.iter_attachments() if part.get_filename()]
+    body = message.get_body(preferencelist=("plain", "html"))
+    if body is not None:
+        content = body.get_content()
+        lines.append(_strip_tags(content) if body.get_content_subtype() == "html" else content)
+    yield "", "\n".join(lines)
+
+
+def _epub(path: str) -> Iterator[tuple[str, str]]:
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        chapters = [n for n in names if n.lower().endswith((".xhtml", ".html", ".htm"))]
+        # The package file lists the chapters in reading order.
+        package = next((n for n in names if n.endswith(".opf")), None)
+        if package:
+            root = ElementTree.fromstring(z.read(package))
+            items = {el.get("id"): el.get("href") for el in root.iter() if el.tag.endswith("}item")}
+            spine = [items.get(el.get("idref")) for el in root.iter() if el.tag.endswith("}itemref")]
+            ordered = [posixpath.normpath(posixpath.join(posixpath.dirname(package), h)) for h in spine if h]
+            chapters = [n for n in ordered if n in names] or chapters
+        for i, name in enumerate(chapters, 1):
+            yield f"chapter {i}", _strip_tags(_decode(z.read(name)))
 
 
 def _xml_text(data: bytes, para_tags: tuple[str, ...], text_tags: tuple[str, ...]) -> str:
@@ -97,8 +139,26 @@ def _pptx(path: str) -> Iterator[tuple[str, str]]:
     with zipfile.ZipFile(path) as z:
         slides = [n for n in z.namelist() if re.match(r"ppt/slides/slide\d+\.xml$", n)]
         slides.sort(key=lambda n: int(re.findall(r"\d+", n)[-1]))
+        names = set(z.namelist())
         for i, name in enumerate(slides, 1):
-            yield f"slide {i}", _xml_text(z.read(name), ("p",), ("t",))
+            text = _xml_text(z.read(name), ("p",), ("t",))
+            notes = _notes_of(z, name, names)
+            yield f"slide {i}", f"{text}\n{notes}" if notes else text
+
+
+def _notes_of(z: zipfile.ZipFile, slide: str, names: set) -> str:
+    """The speaker notes that belong to a slide."""
+    rels = f"ppt/slides/_rels/{posixpath.basename(slide)}.rels"
+    if rels not in names:
+        return ""
+    for element in ElementTree.fromstring(z.read(rels)):
+        target = element.get("Target", "")
+        if element.get("Type", "").endswith("/notesSlide"):
+            path = posixpath.normpath(posixpath.join("ppt/slides", target))
+            if path in names:
+                text = _xml_text(z.read(path), ("p",), ("t",)).strip()
+                return "" if text.isdigit() else text  # an empty notes page only holds its number
+    return ""
 
 
 def _opendocument(path: str) -> Iterator[tuple[str, str]]:
@@ -108,19 +168,24 @@ def _opendocument(path: str) -> Iterator[tuple[str, str]]:
     yield "", "\n".join(lines)
 
 
-def _xlsx(path: str) -> Iterator[tuple[str, str]]:
-    import warnings
+def _cell(value) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # 1042, not 1042.0
+    if isinstance(value, datetime.datetime) and value.time() == datetime.time():
+        return str(value.date())
+    return str(value).strip()
 
-    import openpyxl
 
-    warnings.filterwarnings("ignore", module="openpyxl")
+def _excel(path: str) -> Iterator[tuple[str, str]]:
+    """xlsx, xlsm, xls and xlsb, through the calamine reader (many times faster than openpyxl)."""
+    from python_calamine import CalamineWorkbook
 
-    book = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    try:
-        for sheet in book.worksheets:
+    with open(path, "rb") as f:
+        book = CalamineWorkbook.from_filelike(f)
+        for name in book.sheet_names:
             lines, chars = [], 0
-            for row in sheet.iter_rows(values_only=True):
-                cells = [str(v) for v in row if v is not None and str(v).strip()]
+            for row in book.get_sheet_by_name(name).to_python(skip_empty_area=True):
+                cells = [text for text in (_cell(v) for v in row if v is not None) if text]
                 if cells:
                     line = "  ".join(cells)
                     lines.append(line)
@@ -128,12 +193,10 @@ def _xlsx(path: str) -> Iterator[tuple[str, str]]:
                     if chars > MAX_CHARS // 4:
                         break
             if lines:
-                yield f"sheet {sheet.title}", "\n".join(lines)
-    finally:
-        book.close()
+                yield f"sheet {name}", "\n".join(lines)
 
 
-def _pdf(path: str, use_ocr: bool, flags: dict) -> Iterator[tuple[str, str]]:
+def _pdf(path: str, use_ocr: bool, flags: dict, stop: Callable[[], bool] | None) -> Iterator[tuple[str, str]]:
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(path)
@@ -146,6 +209,8 @@ def _pdf(path: str, use_ocr: bool, flags: dict) -> Iterator[tuple[str, str]]:
                 if len(text.strip()) < 20:
                     flags["needs_ocr"] = True
                 if len(text.strip()) < 20 and use_ocr and scanned < OCR_PAGES:
+                    if stop and stop():
+                        raise Stopped
                     scanned += 1
                     image = page.render(scale=2).to_pil()
                     text = (text + "\n" + ocr.recognize(image)).strip()
@@ -173,7 +238,8 @@ def _image(path: str) -> Iterator[tuple[str, str]]:
     yield "", text
 
 
-def extract(path: str, use_ocr: bool = True, flags: dict | None = None) -> list[tuple[str, str]]:
+def extract(path: str, use_ocr: bool = True, flags: dict | None = None,
+            stop: Callable[[], bool] | None = None) -> list[tuple[str, str]]:
     """Return [(place, text)] for a file. place is '' or e.g. 'page 3', 'sheet Sales', 'slide 2'.
 
     flags["needs_ocr"] is set when OCR was off and would have found more text.
@@ -185,7 +251,11 @@ def extract(path: str, use_ocr: bool = True, flags: dict | None = None) -> list[
         raise Skip("unsupported")
     if kind != "text" and os.path.getsize(path) > MAX_DOC_FILE:
         raise Skip("too large")
-    if ext in (".csv", ".tsv") or kind == "text":
+    if ext == ".eml":
+        parts = _eml(path)
+    elif ext == ".epub":
+        parts = _epub(path)
+    elif ext in (".csv", ".tsv") or kind == "text":
         parts = _plain(path, ext)
     elif ext in (".docx", ".docm"):
         parts = _docx(path)
@@ -194,9 +264,9 @@ def extract(path: str, use_ocr: bool = True, flags: dict | None = None) -> list[
     elif ext in (".odt", ".ods", ".odp"):
         parts = _opendocument(path)
     elif kind == "excel":
-        parts = _xlsx(path)
+        parts = _excel(path)
     elif kind == "pdf":
-        parts = _pdf(path, use_ocr, flags)
+        parts = _pdf(path, use_ocr, flags, stop)
     elif kind == "image":
         if not use_ocr or not ocr.available():
             flags["needs_ocr"] = True

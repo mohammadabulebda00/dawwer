@@ -18,6 +18,7 @@ class Settings:
     folders: list = field(default_factory=list)
     ocr: bool = True
     language: str = ""
+    recent: list = field(default_factory=list)  # the last searches, kept on this computer only
 
     @classmethod
     def load(cls) -> "Settings":
@@ -25,9 +26,27 @@ class Settings:
             with open(settings_path(), encoding="utf-8") as f:
                 data = json.load(f)
             return cls(folders=[p for p in data.get("folders", []) if isinstance(p, str)],
-                       ocr=bool(data.get("ocr", True)), language=str(data.get("language", "")))
+                       ocr=bool(data.get("ocr", True)), language=str(data.get("language", "")),
+                       recent=[q for q in data.get("recent", []) if isinstance(q, str)][:20])
         except (OSError, ValueError):
             return cls()
+
+    def add_folders(self, folders: list) -> bool:
+        """Add folders that aren't listed yet. True when something was added."""
+        known = {os.path.normcase(os.path.abspath(p)) for p in self.folders}
+        added = False
+        for folder in folders:
+            folder = os.path.abspath(os.path.expanduser(folder))
+            if os.path.isdir(folder) and os.path.normcase(folder) not in known:
+                known.add(os.path.normcase(folder))
+                self.folders.append(folder)
+                added = True
+        return added
+
+    def remember(self, query: str) -> None:
+        query = query.strip()
+        if len(query) > 1:
+            self.recent = [query] + [q for q in self.recent if q != query and not query.startswith(q)][:19]
 
     def save(self) -> None:
         path = settings_path()

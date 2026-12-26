@@ -11,9 +11,11 @@ from datetime import datetime
 
 from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap, QTextDocument
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QCompleter, QDialog, QFileDialog, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
+                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from . import __version__, ocr
 from .i18n import Text
@@ -45,7 +47,7 @@ QPushButton {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 8px;
 QPushButton:hover {{ background: #ECEAE3; }}
 QPushButton#primary {{ background: {INK}; color: white; border: none; padding: 10px 26px; font-weight: 600; }}
 QPushButton#primary:hover {{ background: #2C3A5E; }}
-QPushButton#chip {{ border-radius: 14px; padding: 4px 14px; color: {MUTED}; }}
+QPushButton#chip {{ border-radius: 11px; padding: 4px 14px; color: {MUTED}; }}
 QPushButton#chip:checked {{ background: {INK}; color: white; border-color: {INK}; }}
 QPushButton#link {{ background: transparent; border: none; padding: 2px 6px; color: #1D4ED8; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
@@ -96,9 +98,9 @@ class Indexer(QObject):
     progress = Signal(object)
     finished = Signal(object)
 
-    def __init__(self, db: str, folders: list, use_ocr: bool):
+    def __init__(self, db: str, folders: list, use_ocr: bool, prune: bool):
         super().__init__()
-        self.db, self.folders, self.use_ocr = db, folders, use_ocr
+        self.db, self.folders, self.use_ocr, self.prune = db, folders, use_ocr, prune
         self.stop = threading.Event()
         self._last = 0.0
 
@@ -111,17 +113,20 @@ class Indexer(QObject):
                 self._last = now
                 self.progress.emit(Progress(**state.__dict__))
 
-        index = Index(self.db)
+        state = Progress()
         try:
-            state = index.update(self.folders, self.use_ocr, report, self.stop)
+            index = Index(self.db)
+            try:
+                state = index.update(self.folders, self.use_ocr, report, self.stop, self.prune)
+            finally:
+                index.close()
         finally:
-            index.close()
-        self.finished.emit(state)
+            self.finished.emit(state)  # even after a failure, so the window can start again
 
 
 # ---------------------------------------------------------------- result card
 class Card(QFrame):
-    def __init__(self, hit, t: Text, query: str, on_copy):
+    def __init__(self, hit, t: Text, query: str, on_copy, on_open):
         super().__init__()
         self.setObjectName("card")
         self.path = hit.path
@@ -139,10 +144,12 @@ class Card(QFrame):
         name = QLabel(html.escape(hit.name))
         name.setStyleSheet("font-size:15px; font-weight:600;")
         name.setTextFormat(Qt.RichText)
-        name.setText(self._mark(hit.name, query, bold=True))
+        # The left-to-right mark keeps «عقد.txt» from being drawn as «txt.عقد».
+        name.setText("\u200e" + self._mark(hit.name, query, bold=True) + "\u200e")
         name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         top.addWidget(name, 1)
         place = t.place(hit.place)
+        others = [p for p in hit.places if p != hit.place]
         # Isolate the date so a right-to-left line doesn't reorder its digits.
         date = "\u2066" + datetime.fromtimestamp(hit.mtime).strftime("%Y-%m-%d") + "\u2069"
         meta = " · ".join(x for x in (place, date) if x)
@@ -165,6 +172,15 @@ class Card(QFrame):
             snippet.setAlignment((Qt.AlignRight if is_arabic(text) else Qt.AlignLeft) | Qt.AlignTop)
             layout.addWidget(snippet)
 
+        if others:
+            shown = "، ".join if t.rtl else ", ".join
+            extra = shown(t.place(p) for p in others[:8]) + (" …" if len(others) > 8 else "")
+            also = QLabel(t("also_on", places=extra))
+            also.setObjectName("muted")
+            also.setStyleSheet("font-size:11px;")
+            also.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            layout.addWidget(also)
+
         bottom = QHBoxLayout()
         bottom.setSpacing(2)
         folder = QLabel(os.path.dirname(hit.path))
@@ -173,9 +189,12 @@ class Card(QFrame):
         folder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         folder.setToolTip(hit.path)
         bottom.addWidget(folder, 1)
-        for label, action in ((t("open"), lambda: open_path(self.path)),
-                              (t("show"), lambda: show_in_folder(self.path)),
-                              (t("copy"), lambda: on_copy(self.path))):
+        actions = ((t("open"), lambda: on_open(self.path)),
+                   (t("show"), lambda: show_in_folder(self.path)),
+                   (t("copy"), lambda: on_copy(self.path)))
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda pos: self._menu(actions, pos))
+        for label, action in actions:
             button = QPushButton(label)
             button.setObjectName("link")
             button.setMinimumHeight(button.fontMetrics().height() + 10)
@@ -183,6 +202,12 @@ class Card(QFrame):
             button.clicked.connect(action)
             bottom.addWidget(button)
         layout.addLayout(bottom)
+
+    def _menu(self, actions, pos) -> None:
+        menu = QMenu(self)
+        for label, action in actions:
+            menu.addAction(label, action)
+        menu.exec(self.mapToGlobal(pos))
 
     @staticmethod
     def _mark(text: str, query: str, bold: bool = False) -> str:
@@ -315,6 +340,8 @@ class Window(QMainWindow):
         self.settings = Settings.load()
         self.t = Text(language or self.settings.language or None)
         self.index = Index(db)
+        self.own_index = db is None  # the app's own index, shared with `dawwer index` and the MCP server
+        self.newest = False
         self.thread = None
         self.worker = None
         self.pending_update = False
@@ -326,9 +353,70 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(pixmap(64)))
         self.resize(980, 720)
         self.setMinimumSize(640, 480)
+        self.setAcceptDrops(True)
         self.build()
+        self.add_shortcuts()
         if self.settings.folders:
             QTimer.singleShot(300, self.start_update)
+        # New and changed files show up without restarting.
+        self.auto = QTimer(self, interval=10 * 60 * 1000)
+        self.auto.timeout.connect(self.refresh_index)
+        self.auto.start()
+
+    def add_shortcuts(self) -> None:
+        def on(keys, what):
+            action = QAction(self)
+            action.setShortcut(QKeySequence(keys))
+            action.triggered.connect(what)
+            self.addAction(action)
+
+        on("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll()))
+        on("Esc", lambda: (self.search.clear(), self.search.setFocus()))
+        on("F5", self.refresh_index)
+        on("Ctrl+Return", lambda: self.current_path() and show_in_folder(self.current_path()))
+        on("Ctrl+Shift+C", lambda: self.current_path() and self.copy_path(self.current_path()))
+
+    def current_path(self) -> str | None:
+        item = self.list.currentItem()
+        if item is None or self.pages.currentWidget() is not self.list:
+            return None
+        return item.data(Qt.UserRole)
+
+    def refresh_index(self) -> None:
+        if self.thread is None and self.settings.folders:
+            self.start_update()
+
+    def open_result(self, path: str) -> None:
+        self.remember()
+        try:
+            open_path(path)
+        except OSError:
+            self.status.setText(self.t("open_failed"))
+
+    def remember(self) -> None:
+        self.settings.remember(self.search.text())
+        self.reload_folders()
+        self.settings.save()
+        self.completer.model().setStringList(self.settings.recent)
+
+    def reload_folders(self) -> None:
+        """`dawwer index` or an AI agent may have added folders since this window opened."""
+        if self.own_index:
+            saved = Settings.load().folders
+            if saved:
+                self.settings.folders = saved
+
+    def dragEnterEvent(self, event) -> None:
+        if any(os.path.isdir(u.toLocalFile()) for u in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        self.reload_folders()
+        if self.settings.add_folders([u.toLocalFile() for u in event.mimeData().urls()]):
+            self.settings.save()
+            self.status.setText(self.t("drop_added"))
+            self.show_state()
+            self.start_update()
 
     # ------------------------------------------------------------ layout
     def build(self) -> None:
@@ -360,6 +448,12 @@ class Window(QMainWindow):
         lang.setCursor(Qt.PointingHandCursor)
         lang.clicked.connect(self.switch_language)
         head.addWidget(lang)
+        refresh = QPushButton(t("refresh"))
+        refresh.setObjectName("ghost")
+        refresh.setCursor(Qt.PointingHandCursor)
+        refresh.setToolTip("F5")
+        refresh.clicked.connect(self.refresh_index)
+        head.addWidget(refresh)
         folders = QPushButton(t("folders"))
         folders.setCursor(Qt.PointingHandCursor)
         folders.clicked.connect(self.edit_folders)
@@ -372,6 +466,9 @@ class Window(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda: self.timer.start())
         self.search.returnPressed.connect(self.open_current)
+        self.completer = QCompleter(self.settings.recent, self.search)
+        self.completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self.search.setCompleter(self.completer)
         self.search.installEventFilter(self)
         root.addWidget(self.search)
 
@@ -388,6 +485,13 @@ class Window(QMainWindow):
             self.group.addButton(chip)
             chips.addWidget(chip)
         chips.addStretch()
+        newest = QPushButton(t("newest"))
+        newest.setObjectName("chip")
+        newest.setCheckable(True)
+        newest.setChecked(self.newest)
+        newest.setCursor(Qt.PointingHandCursor)
+        newest.toggled.connect(self.set_newest)
+        chips.addWidget(newest)
         self.count = QLabel("")
         self.count.setObjectName("muted")
         chips.addWidget(self.count)
@@ -397,7 +501,7 @@ class Window(QMainWindow):
         self.list = QListWidget()
         self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.list.setSelectionMode(QListWidget.SingleSelection)
-        self.list.itemDoubleClicked.connect(lambda item: open_path(item.data(Qt.UserRole)))
+        self.list.itemDoubleClicked.connect(lambda item: self.open_result(item.data(Qt.UserRole)))
         self.list.currentRowChanged.connect(self.mark_current)
         self.pages.addWidget(self.list)
         self.message = self.message_page()
@@ -422,10 +526,6 @@ class Window(QMainWindow):
         root.addWidget(self.bar)
 
         self.setCentralWidget(page)
-        find = QAction(self)
-        find.setShortcut(QKeySequence.Find)
-        find.triggered.connect(lambda: (self.search.setFocus(), self.search.selectAll()))
-        self.addAction(find)
         self.show_state()
         self.update_status()
         self.search.setFocus()
@@ -538,6 +638,10 @@ class Window(QMainWindow):
         self.filter = key
         self.run_search()
 
+    def set_newest(self, newest: bool) -> None:
+        self.newest = newest
+        self.run_search()
+
     def run_search(self) -> None:
         query = self.search.text().strip()
         if not self.settings.folders:
@@ -549,12 +653,12 @@ class Window(QMainWindow):
             return self.show_message(self.t("empty_title"), self.t("empty_body"))
         kinds = None if self.filter == "all" else {self.filter}
         limit = 100
-        hits = self.index.search(query, kinds, limit=limit)
+        hits = self.index.search(query, kinds, limit=limit, newest=self.newest)
         self.list.setUpdatesEnabled(False)
         self.list.clear()
         self.cards = []
         for hit in hits:
-            card = Card(hit, self.t, query, self.copy_path)
+            card = Card(hit, self.t, query, self.copy_path, self.open_result)
             item = QListWidgetItem()
             item.setData(Qt.UserRole, hit.path)
             item.setSizeHint(QSize(100, card.sizeHint().height()))
@@ -598,9 +702,8 @@ class Window(QMainWindow):
             card.set_current(i == row)
 
     def open_current(self) -> None:
-        item = self.list.currentItem()
-        if item is not None and self.pages.currentWidget() is self.list:
-            open_path(item.data(Qt.UserRole))
+        if self.current_path():
+            self.open_result(self.current_path())
 
     def copy_path(self, path: str) -> None:
         QGuiApplication.clipboard().setText(path)
@@ -625,7 +728,9 @@ class Window(QMainWindow):
             if self.worker:
                 self.worker.stop.set()
             return
-        self.worker = Indexer(self.index.path, list(self.settings.folders), self.settings.ocr and bool(ocr.available()))
+        self.reload_folders()
+        self.worker = Indexer(self.index.path, list(self.settings.folders),
+                              self.settings.ocr and bool(ocr.available()), prune=self.own_index)
         self.thread = QThread(self)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -680,35 +785,49 @@ class Window(QMainWindow):
         self.status.setText(text)
 
     # ------------------------------------------------------------ settings
+    def stop_indexing(self) -> None:
+        """Stop the background run and wait for it, so nothing else is writing to the index."""
+        self.pending_update = False
+        if self.worker:
+            self.worker.stop.set()
+        if self.thread:
+            self.thread.quit()
+            self.thread.wait()
+            self.thread = self.worker = None
+            self.state = None
+            self.bar.setVisible(False)
+
     def edit_folders(self) -> None:
+        self.reload_folders()
         before = (list(self.settings.folders), self.settings.ocr)
         dialog = FoldersDialog(self, self.t, self.settings, self.index.path)
         dialog.exec()
         if dialog.cleared:
-            if self.worker:
-                self.worker.stop.set()
+            self.stop_indexing()
             self.index.clear()
         self.settings.save()
         self.show_state()
         if dialog.cleared or before != (self.settings.folders, self.settings.ocr):
             if self.settings.folders:
                 self.start_update()
+            else:  # the last folder was removed: its files must leave the index too
+                self.stop_indexing()
+                if self.own_index:
+                    self.index.clear()
         self.update_status()
 
     def switch_language(self) -> None:
         self.t = Text("en" if self.t.language == "ar" else "ar")
         self.settings.language = self.t.language
+        self.reload_folders()
         self.settings.save()
         query = self.search.text()
         self.build()
         self.search.setText(query)
 
     def closeEvent(self, event) -> None:
-        if self.worker:
-            self.worker.stop.set()
-        if self.thread:
-            self.thread.quit()
-            self.thread.wait(5000)
+        self.hide()
+        self.stop_indexing()  # waits for the file being read, so the thread is never destroyed mid-write
         self.index.close()
         super().closeEvent(event)
 
@@ -725,6 +844,19 @@ def main(language: str | None = None, db: str | None = None) -> int:
     app.setApplicationName("Dawwer")
     app.setStyleSheet(STYLE)
     app.setFont(QFont("Segoe UI", 10))
+    name = f"Dawwer-{os.environ.get('USERNAME', '')}"
+    if db is None:  # a second double-click shows the window that is already open
+        probe = QLocalSocket()
+        probe.connectToServer(name)
+        if probe.waitForConnected(300):
+            probe.disconnectFromServer()
+            return 0
     window = Window(language, db)
+    if db is None:
+        QLocalServer.removeServer(name)
+        server = QLocalServer(window)
+        server.newConnection.connect(lambda: (server.nextPendingConnection(), window.showNormal(),
+                                              window.raise_(), window.activateWindow()))
+        server.listen(name)
     window.show()
     return app.exec()

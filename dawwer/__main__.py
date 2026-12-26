@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 
@@ -23,8 +24,10 @@ def main(argv: list[str] | None = None) -> int:
     p_index = sub.add_parser("index", help="index folders (new and changed files only)")
     p_index.add_argument("folders", nargs="+")
     p_index.add_argument("--no-ocr", action="store_true", help="skip images and scanned PDF pages")
+    sub.add_parser("status", help="how many files are indexed, and from which folders")
     p_search = sub.add_parser("search", help="search the index")
     p_search.add_argument("query")
+    p_search.add_argument("--newest", action="store_true", help="newest files first, not best match first")
     p_search.add_argument("--kind", choices=["pdf", "word", "excel", "slides", "text", "image"], action="append")
     p_search.add_argument("--limit", type=int, default=20)
     p_search.add_argument("--json", action="store_true")
@@ -56,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
     from .index import Index
+    from .settings import Settings
 
     index = Index(args.db)
     try:
@@ -64,11 +68,23 @@ def main(argv: list[str] | None = None) -> int:
                 if state.finished or state.done % 100 == 0:
                     print(f"\r{state.done}/{state.found} files", end="", file=sys.stderr, flush=True)
 
+            missing = [f for f in args.folders if not os.path.isdir(f)]
+            if missing:
+                print(f"Not a folder: {', '.join(missing)}", file=sys.stderr)
+                return 2
+            if not args.db:  # the app uses the same index, so it has to know about these folders
+                settings = Settings.load()
+                if settings.add_folders(args.folders):
+                    settings.save()
             state = index.update(args.folders, use_ocr=not args.no_ocr, progress=report)
             print(file=sys.stderr)
             print(json.dumps({k: v for k, v in asdict(state).items() if k not in ("current", "finished", "started")}))
             return 0
-        hits = index.search(args.query, set(args.kind) if args.kind else None, args.limit)
+        if args.command == "status":
+            folders = [] if args.db else Settings.load().folders
+            print(json.dumps(dict(index.stats(), folders=folders, index=index.path), ensure_ascii=False, indent=2))
+            return 0
+        hits = index.search(args.query, set(args.kind) if args.kind else None, args.limit, newest=args.newest)
         if args.json:
             print(json.dumps([dict(asdict(h), snippet="".join(s for s, _ in h.snippet)) for h in hits],
                              ensure_ascii=False, indent=2))

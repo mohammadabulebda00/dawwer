@@ -28,9 +28,14 @@ def _load():
     tags = [lang.language_tag for lang in OcrEngine.available_recognizer_languages]
     # English first because it is several times faster; Arabic runs when the page isn't clearly English.
     ordered = sorted(tags, key=lambda t: (not t.lower().startswith("en"), not t.lower().startswith("ar")))
-    for tag in ordered[:2]:
+    used = set()
+    for tag in ordered:
+        primary = tag.split("-")[0].lower()
+        if primary in used or len(_engines) == 2:
+            continue
         engine = OcrEngine.try_create_from_language(Language(tag))
         if engine is not None:
+            used.add(primary)
             _engines.append((tag, engine))
     return _engines
 

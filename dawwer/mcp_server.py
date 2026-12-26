@@ -44,6 +44,8 @@ class Service:
     def __init__(self, db: str | None = None, folders: list[str] | None = None, use_settings: bool = True):
         self.index = Index(db)
         self.folders: list[str] = []
+        # Folders the agent indexes are saved with the app's own list, so the person can see and remove them.
+        self.shared = use_settings and db is None
         if use_settings:
             from .settings import Settings
 
@@ -62,9 +64,10 @@ class Service:
         return folder
 
     def allowed(self, path: str) -> bool:
-        target = _norm(path)
+        # Resolve links first, so a shortcut inside an allowed folder can't reach outside it.
+        target = _norm(os.path.realpath(path))
         for folder in self.folders:
-            root = _norm(folder)
+            root = _norm(os.path.realpath(folder))
             if target == root or target.startswith(root + os.sep):
                 return True
         return False
@@ -72,12 +75,13 @@ class Service:
     # ---------------------------------------------------------------- tools
     def search(self, query: str, kinds: list[str] | None = None, limit: int = 10) -> dict[str, Any]:
         limit = max(1, min(int(limit), 50))
-        hits = self.index.search(query, set(kinds) if kinds else None, limit)
+        hits = self.index.search(query, set(kinds) if kinds else None, limit, folders=self.folders)
         results = [{
             "path": h.path,
             "name": h.name,
             "kind": h.kind,
             "place": h.place or None,
+            "all_places": h.places if len(h.places) > 1 else None,
             "snippet": "".join(s for s, _ in h.snippet),
             "modified": time.strftime("%Y-%m-%d", time.localtime(h.mtime)),
             "size_kb": round(h.size / 1024, 1),
@@ -151,6 +155,12 @@ class Service:
         if self.thread and self.thread.is_alive():
             return {"started": False, "note": "Indexing is already running.", **self.status()}
         chosen = [self._allow(f) for f in folders]
+        if self.shared:
+            from .settings import Settings
+
+            settings = Settings.load()
+            if settings.add_folders(chosen):
+                settings.save()
         self.indexing = chosen
         self.progress = Progress()
         self.stop.clear()
@@ -194,8 +204,9 @@ def build_server(service: Service):
     @server.tool(annotations=read_only)
     def search_files(query: str, kinds: Optional[list[Kind]] = None, limit: int = 10) -> dict[str, Any]:
         """Find local documents that contain words or a phrase. Full-text search over PDF, Word, Excel,
-        PowerPoint, text files and OCR'd scans/images, in any language (Arabic-aware). Returns each matching
-        file with the page/sheet/slide and a snippet. Use "quotes" for an exact phrase.
+        PowerPoint, text files, emails, ebooks and OCR'd scans/images, in any language (Arabic-aware). Returns
+        each matching file with the page/sheet/slide and a snippet, plus every place that matches.
+        Use "quotes" for an exact phrase and -word to leave out files that contain a word.
 
         Args:
             query: words to find, e.g. 'invoice 2024' or '"termination clause"'
