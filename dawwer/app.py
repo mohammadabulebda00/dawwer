@@ -858,6 +858,9 @@ class Window(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.hide()
+        self.timer.stop()
+        self.auto.stop()
+        self.changes.stop()
         self.stop_indexing()  # waits for the file being read, so the thread is never destroyed mid-write
         self.index.close()
         ocr.release_engines()

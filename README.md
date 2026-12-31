@@ -185,6 +185,10 @@ Every tagged release is built by [GitHub Actions](.github/workflows/release.yml)
 
 </div>
 
+## Code signing policy
+
+Releases are not signed yet. See the [code signing policy](CODE_SIGNING.md) and the [privacy policy](PRIVACY.md).
+
 ## License
 
 MIT

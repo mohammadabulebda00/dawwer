@@ -27,3 +27,5 @@ Get-FileHash .\Dawwer.exe -Algorithm SHA256
 ```
 
 [Source changes](https://github.com/mohammadabulebda00/dawwer/compare/v0.3.0...v0.4.0)
+
+[Code signing policy](https://github.com/mohammadabulebda00/dawwer/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/mohammadabulebda00/dawwer/blob/main/PRIVACY.md)

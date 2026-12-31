@@ -35,6 +35,7 @@ def check_package(root, gui):
         require(window.list.count() == 1, "Results UI failed")
     finally:
         window.close()
+        require(not window.timer.isActive() and not window.auto.isActive(), "Timer active after close")
 
 
 def run(gui=None):
