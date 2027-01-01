@@ -2,6 +2,8 @@
 
 [Windows x64 · Dawwer.exe](https://github.com/mohammadabulebda00/dawwer/releases/latest/download/Dawwer.exe) · [Release notes](https://github.com/mohammadabulebda00/dawwer/releases/latest) · [SHA-256](https://github.com/mohammadabulebda00/dawwer/releases/latest/download/SHA256SUMS.txt)
 
+[Microsoft Store](https://apps.microsoft.com/detail/9PH5C376WBXB) (in review: the page opens once Microsoft approves the app)
+
 **Find any file by the words inside it.** Type a word you remember from a contract, a bill, a certificate or a report, and Dawwer shows every file that contains it, with the sentence and the page. It works offline, in Arabic and English, and it reads scanned papers and photos too.
 
 **Now your AI agent can use it too.** Dawwer is an [MCP server](#use-it-from-your-ai-agent-mcp): Claude Code, Codex, Cursor or Claude Desktop can search your PDFs, Word, Excel and PowerPoint files, and read scanned pages, without uploading anything.
